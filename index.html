@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#b9cade">
+<title>Sparkles toggle</title>
+<meta name="claude:search" content="A single oversized liquid glass toggle resting on full-screen still water. Hovering softly squeezes the knob and lets the water drift. Pressing it drops a ripple exactly at the pointer, slides the glass knob across, turns a quiet sparkle outline into bright filled sparkles, and turns the water from ice blue to deep navy, and releases soft blue stars. An animated button, magic mode switch, micro-interaction.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 24 24'%3E%3Cpath fill='%233f7fe0' d='M0-11C1.3-3.6 3.6-1.3 11 0 3.6 1.3 1.3 3.6 0 11-1.3 3.6-3.6 1.3-11 0-3.6-1.3-1.3-3.6 0-11Z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="water" aria-hidden="true"></canvas>
+<canvas id="stars" aria-hidden="true"></canvas>
+
+<button id="toggle" type="button" role="switch" aria-checked="false" aria-label="Magic mode">
+  <span class="css-knob" aria-hidden="true"></span>
+
+  <!-- resting hints at the empty end of the track -->
+  <svg class="icon ghost" id="ghostOff" viewBox="-20 -20 40 40" aria-hidden="true">
+    <path d="M0-11C1.3-3.6 3.6-1.3 11 0 3.6 1.3 1.3 3.6 0 11-1.3 3.6-3.6 1.3-11 0-3.6-1.3-1.3-3.6 0-11Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+  </svg>
+  <svg class="icon ghost" id="ghostOn" viewBox="-20 -20 40 40" aria-hidden="true">
+    <g fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+      <use href="#star" transform="translate(-2.4 1.6)"/>
+      <use href="#star" transform="translate(10.6 -9.6) scale(.36)"/>
+      <use href="#star" transform="translate(9.4 11.4) scale(.24)"/>
+    </g>
+  </svg>
+
+  <!-- live icon: one filled sparkle, eclipsed by a cover that slides away -->
+  <svg class="icon" id="icon" viewBox="-20 -20 40 40" aria-hidden="true">
+    <defs>
+      <path id="star" d="M0-11C1.3-3.6 3.6-1.3 11 0 3.6 1.3 1.3 3.6 0 11-1.3 3.6-3.6 1.3-11 0-3.6-1.3-1.3-3.6 0-11Z"/>
+      <mask id="mMain" maskUnits="userSpaceOnUse" x="-40" y="-40" width="80" height="80">
+        <rect x="-40" y="-40" width="80" height="80" fill="#fff"/>
+        <circle id="cover" r="13.5" fill="#000"/>
+      </mask>
+      <mask id="mA" maskUnits="userSpaceOnUse" x="-40" y="-40" width="80" height="80">
+        <rect x="-40" y="-40" width="80" height="80" fill="#fff"/><circle id="coverA" r="17" fill="#000"/>
+      </mask>
+      <mask id="mB" maskUnits="userSpaceOnUse" x="-40" y="-40" width="80" height="80">
+        <rect x="-40" y="-40" width="80" height="80" fill="#fff"/><circle id="coverB" r="17" fill="#000"/>
+      </mask>
+    </defs>
+    <g fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round">
+      <g id="main"><use href="#star" fill="none"/><g mask="url(#mMain)" stroke="none"><use href="#star"/></g></g>
+      <g transform="translate(10.6 -9.6) scale(.36)"><g mask="url(#mA)"><use href="#star"/></g></g>
+      <g transform="translate(9.4 11.4) scale(.24)"><g mask="url(#mB)"><use href="#star"/></g></g>
+    </g>
+  </svg>
+</button>
+<script src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+# Magic Sparkles Toggle
+
+One oversized liquid-glass switch on a full screen of water. Turn it on and the page goes from ice blue to deep blue, the sparkle fills in, and stars drift out.
+
+Plain HTML, CSS and JavaScript with a small WebGL renderer. No dependencies, no build step.
+
+![Magic on, with stars](docs/on.jpg)
+
+| Off | Switching |
+| --- | --- |
+| ![Off](docs/off.jpg) | ![Mid-switch, ripple spreading](docs/switching.jpg) |
+
+## What it does
+
+- **Hover squeeze.** The knob gently narrows and widens while the water drifts slowly. Nothing else changes.
+- **Squeeze-slide.** On click the knob stretches, thins and slides across in one continuous 1.9-second motion, the same both ways.
+- **Ripple from under the button.** Each click drops a ripple at the pointer. It comes out from under the toggle's edge and is never drawn over the glass. Every ripple is seeded, so no two match.
+- **Star burst.** Switching on releases soft blue stars, then a few stay and twinkle.
+- **Concentric radius.** Knob and track are true capsules. The gap stays even at rest and through the slide.
+
+It is a real `<button role="switch">`, so keyboard and screen readers work. Touch skips the hover effect. With `prefers-reduced-motion` the knob fades instead of sliding, with no ripple or burst.
+
+## Run it
+
+Open `index.html` in a browser, or serve the folder:
+
+```bash
+python3 -m http.server 8000
+```
+
+Then visit http://localhost:8000.
+
+## How it stays light
+
+The water is computed in a small buffer and scaled up, the glass is drawn only in the toggle's own rectangle, and the stars go out in a single draw call. Resolution is capped at 1.5x and steps down while moving if the machine is busy. With magic off and nothing moving, the loop stops.
+
+Without WebGL it falls back to a simpler CSS and SVG version.
+
+## Adjust it
+
+All in `main.js`:
+
+| What | Where |
+| --- | --- |
+| Slide length | `DURATION` |
+| Toggle size | `layout()` |
+| Resolution steps | `TIERS` |
+| Water colours | `tone()` in the shader |
+| Star colours | `TINTS` |
+
+## Files
+
+- `index.html`: markup and the fallback icon
+- `style.css`: layout and the no-WebGL look
+- `main.js`: motion, shaders, stars
+
+## Licence
+
+[MIT](LICENSE)
