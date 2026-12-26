@@ -3,7 +3,7 @@
 
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
-const btn = $('toggle'), water = $('water'), starsCv = $('stars');
+const btn = $('toggle'), water = $('water'), glassCv = $('glass'), starsCv = $('stars');
 const icon = $('icon'), ghostOff = $('ghostOff'), ghostOn = $('ghostOn');
 const main = $('main'), cover = $('cover'), coverA = $('coverA'), coverB = $('coverB');
 const [, smallA, smallB] = document.querySelectorAll('#icon > g > g');
@@ -57,25 +57,34 @@ function leanTo(to, now, T) {
 
 /* ───────── Layout ───────── */
 let W = 0, H = 0, dpr = 1, tw = 0, th = 0;
-/* Resolution. Full quality at rest and by default; if the machine is too busy to keep up while
-   something moves, step down (motion hides it) and come back once everything has settled. */
-const TIERS = [1.5, 1.2, 1];
-let tier = 0, late = 0, seen = 0, keep = 0, eased = false;
-function setRes(t) {
-  tier = t; late = seen = 0; dirty = true;
-  dpr = Math.min(devicePixelRatio || 1, TIERS[t]);
-  const cv = gl ? water : starsCv, w = Math.round(W * dpr), h = Math.round(H * dpr);
-  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-  if (gl) sizeField(t ? .82 : 1);
+/* Resolution. At rest everything is drawn once at full quality. While something moves ("live") the
+   water is painted small and scaled up, and only the glass stays sharp. If the machine is still too
+   busy, live steps down a tier; full quality returns as soon as everything has settled. */
+const FULL = 1.5;
+const TIERS = [                              // pixel budgets while live
+  { water: 1.3e6, wmin: .75, glass: 6.5e5, gmin: 1.2, field: .78 },
+  { water: 9e5, wmin: .65, glass: 4.8e5, gmin: 1, field: .68 },
+  { water: 6e5, wmin: .55, glass: 3.6e5, gmin: .9, field: .58 }
+];
+let live = false, tier = 0, late = 0, seen = 0, keep = 0, eased = false, gw = 0, gh = 0;
+function setRes(on, t) {
+  live = on; tier = t; late = seen = 0; dirty = wet = true;
+  const T = TIERS[t], full = Math.min(devicePixelRatio || 1, FULL);
+  const fit = (px, min, w, h) => on && gl ? Math.min(full, Math.max(min, Math.sqrt(px / (w * h)))) : full;
+  dpr = fit(T.glass, T.gmin, gw, gh);
+  const wd = fit(T.water, T.wmin, W, H);
+  const size = (cv, w, h) => { w = Math.round(w); h = Math.round(h); if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; } };
+  if (gl) { size(water, W * wd, H * wd); size(glassCv, gw * dpr, gh * dpr); sizeField(on ? T.field : 1); }
+  else size(starsCv, W * dpr, H * dpr);
 }
 function pace(gap) {                         // gap: seconds since the previous frame
-  if (gap > .25) return;                     // a pause, not a slow frame
+  if (!live || gap > .25) return;            // a pause, not a slow frame
   seen++; if (gap > .021) late++;
-  if (seen >= 10) { if (late >= 4 && tier < TIERS.length - 1) { setRes(tier + 1); eased = true; } late = seen = 0; }
+  if (seen >= 10) { if (late >= 4 && tier < TIERS.length - 1) { setRes(true, tier + 1); eased = true; } late = seen = 0; }
 }
 /* The next move starts where the last one ran well, and tries one step finer if it had room */
-function settleRes() { keep = eased ? tier : Math.max(0, tier - 1); eased = false; setRes(0); }
-function readyRes() { if (!busy && keep !== tier) setRes(keep); }
+function settleRes() { keep = eased ? tier : Math.max(0, tier - 1); eased = false; setRes(false, 0); }
+function goLive() { if (!live) setRes(true, keep); }
 function layout() {
   W = innerWidth; H = innerHeight;
   const share = lerp(.76, .56, step(420, 1100, W));
@@ -83,7 +92,11 @@ function layout() {
   th = tw / 2.5;
   root.style.setProperty('--w', tw + 'px');
   root.style.setProperty('--h', th + 'px');
-  setRes(0);
+  // the glass has its own small canvas, on whole even pixels so it stays as crisp as before
+  const gx = Math.max(0, Math.floor(((W - tw) / 2 - 4) / 2) * 2), gy = Math.max(0, Math.floor(((H - th) / 2 - 4) / 2) * 2);
+  gw = W - 2 * gx; gh = H - 2 * gy;
+  Object.assign(glassCv.style, { left: gx + 'px', top: gy + 'px', width: gw + 'px', height: gh + 'px' });
+  setRes(live, tier);
   const inset = th / 2 + tw * .04;
   ghostOff.style.transform = `translate3d(${inset}px,0,0)`;
   ghostOn.style.transform = `translate3d(${tw - inset}px,0,0)`;
@@ -139,11 +152,11 @@ function glassP() {
 }
 
 /* ───────── Water + liquid glass (WebGL) ─────────
-   Four passes, each at the resolution it needs:
-   1. field   the water's height and light, in a small buffer (it is soft, so it scales up cleanly)
-   2. surface full screen, one texture read: colour, toggle shadow, vignette, dither
-   3. stars   small sprites in a single draw
-   4. glass   only the toggle's own rectangle, always on top, so no ripple is ever drawn over it */
+   The glass is a small canvas of its own, always on top, so no ripple is ever drawn over it.
+   The water behind it has two ways to be drawn, with the same maths:
+   at rest  field (soft height and light, small buffer), then surface (full resolution), once
+   live     paint (both of those in the small buffer), then one plain texture read per pixel
+   Stars are small sprites in a single draw. */
 const COMMON = `
 precision highp float;
 uniform vec2 uView;            // css px
@@ -160,14 +173,25 @@ vec3 tone(vec2 l, float g){
   return mix(off,on,g);
 }
 float hash2(vec2 v){ vec3 q=fract(vec3(v.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }
-vec3 finish(vec3 col, vec2 c, float g){
+vec3 grade(vec3 col, vec2 c, float g){
   // keep the halfway tones blue instead of slate
   float mid=4.*g*(1.-g), y0=dot(col,vec3(.3,.5,.2));
   col=mix(col,mix(vec3(y0),col,1.4)*vec3(.86,.97,1.14),mid);
-  // quiet vignette + dither
+  // quiet vignette
   vec2 v=c/uView;
-  col*=1.-dot(v,v)*mix(.10,.5,g);
-  return col+(hash2(gl_FragCoord.xy)-.5)*mix(.014,.010,g);
+  return col*(1.-dot(v,v)*mix(.10,.5,g));
+}
+float grain(vec2 at, float g){ return (hash2(at)-.5)*mix(.014,.010,g); }
+// the water's colour, with the toggle's shadow on it
+vec3 shade(vec2 l, float g, vec2 c, float dt){
+  float th=uTrack.y*2.;
+  vec3 col=tone(l,g);
+  float ds=max(sdCapsule(c+vec2(0.,th*.13),uTrack-th*.03),0.);
+  float sh=exp(-ds*ds/(th*th*.045));
+  float ct=exp(-max(dt,0.)/(th*.035));
+  col*=mix(vec3(1.),mix(vec3(.50,.61,.76),vec3(.12,.16,.26),g),sh*.52);
+  col*=1.-ct*mix(.13,.3,g);
+  return grade(col,c,g);
 }
 `;
 const FIELD = COMMON + `
@@ -192,7 +216,7 @@ vec3 ripples(vec2 at){
   for(int i=0;i<6;i++){
     if(float(i)>=uCount) break;
     vec4 D=uDrop[i]; float sd=uSeed[i].x, lam=uSeed[i].y;
-    if(D.w>.004){
+    {
       vec2 v=at-D.xy; float r=length(v); vec2 q=v/(lam*2.6+r*.42);                 // bends widen as the ring grows
       float wob=.52*sin(q.x*1.30+q.y*.90+sd)+.36*sin(q.y*1.90-q.x*1.40+sd*2.3)+.12*sin(q.x*3.10+q.y*2.50+sd*.7);
       float b=(D.z-r-(lam*.55+r*.10)*wob*smoothstep(0.,lam*3.,r))/lam;        // wavelengths behind the front
@@ -262,31 +286,30 @@ void main(){
   }
   // the wave comes out from under the toggle's edge
   vec3 rip=ripples(c)*smoothstep(-2.,th*.07,dt);
-  gl_FragColor=vec4(clamp(water(c,rip)/1.6,0.,1.),g,1.);
+  vec2 l=clamp(water(c,rip),0.,1.6);
+#ifdef PAINT
+  gl_FragColor=vec4(shade(l,g,c,dt),g);
+#else
+  gl_FragColor=vec4(l/1.6,g,1.);
+#endif
 }`;
 const SURFACE = COMMON + `
 uniform vec2 uRes; uniform sampler2D uField;
 void main(){
   vec2 uv=gl_FragCoord.xy/uRes, c=(uv-.5)*uView;
-  float th=uTrack.y*2., dt=sdCapsule(c,uTrack);
+  float dt=sdCapsule(c,uTrack);
   if(dt<-3.){ gl_FragColor=vec4(0.,0.,0.,1.); return; }
-  vec3 f=texture2D(uField,uv).rgb; float g=f.z;
-  vec3 col=tone(f.xy*1.6,g);
-  float ds=max(sdCapsule(c+vec2(0.,th*.13),uTrack-th*.03),0.);
-  float sh=exp(-ds*ds/(th*th*.045));
-  float ct=exp(-max(dt,0.)/(th*.035));
-  col*=mix(vec3(1.),mix(vec3(.50,.61,.76),vec3(.12,.16,.26),g),sh*.52);
-  col*=1.-ct*mix(.13,.3,g);
-  gl_FragColor=vec4(finish(col,c,g),1.);
+  vec3 f=texture2D(uField,uv).rgb;
+  gl_FragColor=vec4(shade(f.xy*1.6,f.z,c,dt)+grain(gl_FragCoord.xy,f.z),1.);
 }`;
+const COPY = COMMON + `
+uniform vec2 uRes; uniform sampler2D uFrom; uniform float uGrain;
+void main(){ vec4 t=texture2D(uFrom,gl_FragCoord.xy/uRes); gl_FragColor=vec4(t.rgb+grain(gl_FragCoord.xy,t.a)*uGrain,1.); }`;
 const GLASS = COMMON + `
 varying vec2 vC;               // css px, origin centre, y up
-uniform float uDpr, uKa, uG, uFlow, uQ, uUnit;
+uniform vec2 uAt;              // where this canvas sits, so the grain lines up
+uniform float uDpr, uKa, uG, uFlow;
 uniform vec3 uKnob;            // x, half width, half height
-uniform vec4 uIcon;            // colour, opacity
-uniform vec4 uEcl;             // eclipse travel: main, small, smaller; glow
-uniform vec2 uSmall;           // opacity of the two companions
-uniform sampler2D uGlyph;      // r outline, g body, b both, a glow
 vec2 capN(vec2 p, vec2 h){ vec2 q=vec2(sign(p.x)*max(abs(p.x)-(h.x-h.y),0.),p.y); return q/max(length(q),1e-3); }
 vec3 sdKnob(vec2 p, vec2 h){ return vec3(capN(p,h),sdCapsule(p,h)); }   // xy = normal, z = distance
 /* What the glass sees: only the long slow swell. Rings stay outside, so it reads clean. */
@@ -301,7 +324,6 @@ vec3 still(vec2 pos){
   return tone(vec2(.55+v.y*.30-v.x*.10+k*.80+(g1-g2)*.434,
                    .13+v.y*.10+fall*.27+k*(.22+.35*fall)+(g1*.98+g2*.30)*(.17+.80*fall)*.7),uG);
 }
-vec4 glyph(vec2 p){ return texture2D(uGlyph,p/36.+.5)*step(max(abs(p.x),abs(p.y)),17.8); }
 void main(){
   vec2 c=vC;
   float th=uTrack.y*2., aa=.75/uDpr, dt=sdCapsule(c,uTrack);
@@ -370,34 +392,44 @@ void main(){
     col=mix(col,g,(1.-smoothstep(-aa,aa,dk))*uKa);
   }
 
-  col=finish(col,c,uG);
+  col=grade(col,c,uG)+grain(gl_FragCoord.xy+uAt,uG);
 
-  // the sparkle: a filled body, eclipsed by a round shadow that slides away; its outline stays whole
-  vec2 u=vec2(kc.x,-kc.y)/uUnit;
-  {                                                        // no branch: texture detail needs its neighbours
-    float w=aa/uUnit, an=1.5707963*uQ, cs=cos(an), sn=sin(an);
-    vec2 m=u-vec2(-2.4,1.6)*uQ;
-    vec4 t=glyph(vec2(m.x*cs+m.y*sn,-m.x*sn+m.y*cs));
-    float cov=max(t.r,t.g*smoothstep(-w,w,length(m-vec2(17.5,-17.5)*uEcl.x)-13.5)), glow=t.a;
-    m=(u-vec2(10.6,-9.6))/.36; t=glyph(m); w=aa/uUnit/.36;
-    cov=max(cov,t.b*uSmall.x*smoothstep(-w,w,length(m-vec2(31.*uEcl.y,0.))-17.)); glow=max(glow,t.a*uSmall.x*.8);
-    m=(u-vec2(9.4,11.4))/.24; t=glyph(m); w=aa/uUnit/.24;
-    cov=max(cov,t.b*uSmall.y*smoothstep(-w,w,length(m-vec2(31.*uEcl.z,0.))-17.)); glow=max(glow,t.a*uSmall.y*.7);
-    col=mix(col,vec3(.47,.706,1.),glow*uEcl.w*uIcon.a);
-    col=mix(col,uIcon.rgb,cov*uIcon.a);
-  }
   float al=1.-smoothstep(-aa,aa,dt);
   gl_FragColor=vec4(col*al,al);
+}`;
+/* The sparkle: a filled body, eclipsed by a round shadow that slides away; its outline stays whole */
+const ICON = `
+precision highp float;
+varying vec2 vU;               // icon units, y down
+uniform float uDpr, uQ, uUnit;
+uniform vec4 uIcon;            // colour, opacity
+uniform vec4 uEcl;             // eclipse travel: main, small, smaller; glow
+uniform vec2 uSmall;           // opacity of the two companions
+uniform sampler2D uGlyph;      // r outline, g body, b both, a glow
+vec4 glyph(vec2 p){ return texture2D(uGlyph,p/36.+.5)*step(max(abs(p.x),abs(p.y)),17.8); }
+void main(){
+  vec2 u=vU;
+  float aa=.75/uDpr, w=aa/uUnit, an=1.5707963*uQ, cs=cos(an), sn=sin(an);
+  vec2 m=u-vec2(-2.4,1.6)*uQ;
+  vec4 t=glyph(vec2(m.x*cs+m.y*sn,-m.x*sn+m.y*cs));
+  float cov=max(t.r,t.g*smoothstep(-w,w,length(m-vec2(17.5,-17.5)*uEcl.x)-13.5)), glow=t.a;
+  m=(u-vec2(10.6,-9.6))/.36; t=glyph(m); w=aa/uUnit/.36;
+  cov=max(cov,t.b*uSmall.x*smoothstep(-w,w,length(m-vec2(31.*uEcl.y,0.))-17.)); glow=max(glow,t.a*uSmall.x*.8);
+  m=(u-vec2(9.4,11.4))/.24; t=glyph(m); w=aa/uUnit/.24;
+  cov=max(cov,t.b*uSmall.y*smoothstep(-w,w,length(m-vec2(31.*uEcl.z,0.))-17.)); glow=max(glow,t.a*uSmall.y*.7);
+  glow*=uEcl.w*uIcon.a; cov*=uIcon.a;
+  gl_FragColor=vec4(vec3(.47,.706,1.)*glow*(1.-cov)+uIcon.rgb*cov,1.-(1.-glow)*(1.-cov));
 }`;
 const SPRITE = `
 precision mediump float; varying vec3 vT; uniform sampler2D uAtlas;
 void main(){ gl_FragColor=vec4(texture2D(uAtlas,vT.xy).rgb*vT.z,0.); }`;
 const VS_FULL = 'attribute vec4 a;void main(){gl_Position=vec4(a.xy,0.,1.);}';
-const VS_GLASS = 'attribute vec4 a;uniform vec2 uView,uTrack;varying vec2 vC;void main(){vC=a.xy*(uTrack+3.);gl_Position=vec4(vC*2./uView,0.,1.);}';
+const VS_GLASS = 'attribute vec4 a;uniform vec2 uSize,uTrack;varying vec2 vC;void main(){vC=a.xy*(uTrack+3.);gl_Position=vec4(vC*2./uSize,0.,1.);}';
+const VS_ICON = 'attribute vec4 a;uniform vec2 uSize;uniform float uX,uUnit;varying vec2 vU;void main(){vU=a.xy*22.;gl_Position=vec4((vec2(uX,0.)+vec2(vU.x,-vU.y)*uUnit)*2./uSize,0.,1.);}';
 const VS_SPRITE = 'attribute vec4 a;attribute float b;varying vec3 vT;void main(){vT=vec3(a.zw,b);gl_Position=vec4(a.xy,0.,1.);}';
 
-let gl = null, G = null;
-function program(vert, frag) {
+let gl = null, gl2 = null, G = null, G2 = null;    // water, glass
+function program(gl, vert, frag) {
   const pr = gl.createProgram(), u = {};
   for (const [type, src] of [[gl.VERTEX_SHADER, vert], [gl.FRAGMENT_SHADER, frag]]) {
     const s = gl.createShader(type);
@@ -414,7 +446,7 @@ function program(vert, frag) {
   }
   return { pr, u };
 }
-function texture(unit, mips) {
+function texture(gl, unit, mips) {
   const t = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
   for (const [k, v] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
@@ -437,29 +469,42 @@ function glyphPixels() {
   }
   return [S, out];
 }
+const OPTS = { antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' };
+function quad(gl) {
+  const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  return b;
+}
+function initWater() {
+  G = { field: program(gl, VS_FULL, FIELD), paint: program(gl, VS_FULL, '#define PAINT\n' + FIELD), surface: program(gl, VS_FULL, SURFACE), copy: program(gl, VS_FULL, COPY), sprite: program(gl, VS_SPRITE, SPRITE) };
+  G.quad = quad(gl); G.stars = gl.createBuffer();
+  G.fieldTex = texture(gl, 0); G.fbo = gl.createFramebuffer();
+  texture(gl, 2, true);
+  const at = document.createElement('canvas'); at.width = 1024; at.height = 512;
+  const x = at.getContext('2d');
+  sprites.forEach((s, i) => { x.drawImage(s.star, i * 256, 0, 256, 256); x.drawImage(s.dot, i * 256, 256, 256, 256); });
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, at); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  G.restTex = texture(gl, 3); G.restFbo = gl.createFramebuffer(); G.restSize = '';
+  gl.useProgram(G.sprite.pr); gl.uniform1i(G.sprite.u.uAtlas, 2);
+}
+function initGlass() {
+  const gl = gl2;
+  G2 = { glass: program(gl, VS_GLASS, GLASS), icon: program(gl, VS_ICON, ICON) };
+  quad(gl);
+  texture(gl, 1, true);
+  const [S, px] = glyphPixels();
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.useProgram(G2.icon.pr); gl.uniform1i(G2.icon.u.uGlyph, 1);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+}
 function initGL() {
-  gl = water.getContext('webgl', { antialias: false, alpha: false, depth: false, stencil: false, powerPreference: 'high-performance' });
-  if (!gl) return false;
-  try {
-    G = { field: program(VS_FULL, FIELD), surface: program(VS_FULL, SURFACE), glass: program(VS_GLASS, GLASS), sprite: program(VS_SPRITE, SPRITE) };
-    G.quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, G.quad);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    G.stars = gl.createBuffer();
-    G.fieldTex = texture(0); G.fbo = gl.createFramebuffer();
-    texture(1, true);
-    const [S, px] = glyphPixels();
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, S, S, 0, gl.RGBA, gl.UNSIGNED_BYTE, px); gl.generateMipmap(gl.TEXTURE_2D);
-    texture(2, true);
-    const at = document.createElement('canvas'); at.width = 1024; at.height = 512;
-    const x = at.getContext('2d');
-    sprites.forEach((s, i) => { x.drawImage(s.star, i * 256, 0, 256, 256); x.drawImage(s.dot, i * 256, 256, 256, 256); });
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, at); gl.generateMipmap(gl.TEXTURE_2D);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    for (const [n, k, v] of [['surface', 'uField', 0], ['glass', 'uGlyph', 1], ['sprite', 'uAtlas', 2]]) { gl.useProgram(G[n].pr); gl.uniform1i(G[n].u[k], v); }
-    gl.enableVertexAttribArray(0);
-    return true;
-  } catch (e) { console.error(e); return false; }
+  gl = water.getContext('webgl', { ...OPTS, alpha: false });
+  gl2 = gl && glassCv.getContext('webgl', { ...OPTS, alpha: true });
+  if (!gl2) return false;
+  try { initWater(); initGlass(); return true; } catch (e) { console.error(e); return false; }
 }
 let fw = 0, fh = 0, fresh = true;
 function sizeField(share) {
@@ -467,65 +512,94 @@ function sizeField(share) {
   const k = clamp(Math.sqrt(4.2e5 / (W * H)), .5, 1.3) * share, w = Math.round(W * k), h = Math.round(H * k);
   if (w === fw && h === fh && !fresh) return;
   fw = w; fh = h; fresh = false;
-  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, G.fieldTex);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, fw, fh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, G.fbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, G.fieldTex, 0);
+  target2D(0, G.fieldTex, G.fbo, fw, fh);
 }
-water.addEventListener('webglcontextlost', e => e.preventDefault());
-water.addEventListener('webglcontextrestored', () => { fresh = true; if (initGL()) { layout(); wake(); } });
+function target2D(unit, tex, fbo, w, h) {
+  gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+}
+for (const [cv, again] of [[water, () => { fresh = true; initWater(); }], [glassCv, initGlass]]) {
+  cv.addEventListener('webglcontextlost', e => e.preventDefault());
+  cv.addEventListener('webglcontextrestored', () => { again(); layout(); wake(); });
+}
 
 const dropData = new Float32Array(MAX_DROPS * 4), seedData = new Float32Array(MAX_DROPS * 2).fill(1);
-function pass(g) {
+function pass(g, on = gl) {
+  const gl = on;
   gl.useProgram(g.pr);
   gl.uniform2f(g.u.uView, W, H); gl.uniform2f(g.u.uTrack, tw / 2, th / 2);
   gl.uniform1f(g.u.uFlow || null, flow);
   return g.u;
 }
-function drawField() {
+function drawField(g) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, G.fbo); gl.viewport(0, 0, fw, fh);
   gl.clear(gl.COLOR_BUFFER_BIT);           // spares the GPU reloading last frame
-  const u = pass(G.field);
+  const u = pass(g);
   gl.uniform2f(u.uRes, fw, fh); gl.uniform1f(u.uP, p);
   gl.uniform4f(u.uDye, dye.x, dye.y, dye.far, dye.dir);
-  let stir = 0;
-  drops.forEach((d, i) => {
+  let stir = 0, i = 0;
+  for (const d of drops) {                 // only rings that can be seen cost anything
     const s = dropState(d, clock);
-    dropData.set([d.x, d.y, s.R, s.amp], i * 4); seedData.set([d.seed, d.lam], i * 2);
+    if (s.amp < .008) continue;
+    dropData.set([d.x, d.y, s.R, s.amp], i * 4); seedData.set([d.seed, d.lam], i++ * 2);
     stir = Math.max(stir, s.amp);
-  });
-  gl.uniform1f(u.uStir, Math.min(stir, 1)); gl.uniform1f(u.uCount, drops.length);
+  }
+  gl.uniform1f(u.uStir, Math.min(stir, 1)); gl.uniform1f(u.uCount, i);
   gl.uniform4fv(u.uDrop, dropData); gl.uniform2fv(u.uSeed, seedData);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
-function drawScene(k, now) {
-  gl.disable(gl.BLEND);
-  gl.bindBuffer(gl.ARRAY_BUFFER, G.quad); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  if (dirty) drawField();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, water.width, water.height); gl.clear(gl.COLOR_BUFFER_BIT);
-  let u = pass(G.surface);
-  gl.uniform2f(u.uRes, water.width, water.height);
+function copy(unit, grain) {
+  const u = pass(G.copy);
+  gl.uniform2f(u.uRes, water.width, water.height); gl.uniform1i(u.uFrom, unit); gl.uniform1f(u.uGrain, grain);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-  gl.enable(gl.BLEND);
-  quads = 0; drawStars(now);
-  if (quads) {
-    gl.useProgram(G.sprite.pr); gl.blendFunc(gl.ONE, gl.ONE);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.stars);
-    gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, quads * 30), gl.DYNAMIC_DRAW);
-    gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
-    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
-    gl.drawArrays(gl.TRIANGLES, 0, quads * 6);
-    gl.disableVertexAttribArray(1);
-    gl.bindBuffer(gl.ARRAY_BUFFER, G.quad); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+}
+function drawWater(now) {
+  const w = water.width, h = water.height, stars = p > 0 || burst.length > 0;
+  const screen = fbo => { gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, w, h); gl.clear(gl.COLOR_BUFFER_BIT); };
+  gl.disable(gl.BLEND);
+  if (live) {
+    if (wet) drawField(G.paint);
+    screen(null); copy(0, 1);
+  } else {
+    if (wet) {
+      drawField(G.field);
+      // with stars twinkling on top, still water is drawn once and kept
+      if (stars && G.restSize !== w + 'x' + h) { target2D(3, G.restTex, G.restFbo, w, h); G.restSize = w + 'x' + h; }
+      screen(stars ? G.restFbo : null);
+      const u = pass(G.surface);
+      gl.uniform2f(u.uRes, w, h); gl.uniform1i(u.uField, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    if (stars) { screen(null); copy(3, 0); }
   }
 
-  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  u = pass(G.glass);
-  const q = k.q, g = glassP();
+  wet = false;
+  quads = 0; if (stars) drawStars(now);
+  if (!quads) return;
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(G.sprite.pr);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.stars);
+  gl.bufferData(gl.ARRAY_BUFFER, verts.subarray(0, quads * 30), gl.DYNAMIC_DRAW);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0);
+  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16);
+  gl.drawArrays(gl.TRIANGLES, 0, quads * 6);
+  gl.disableVertexAttribArray(1);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.quad); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+}
+function drawGlass(k) {
+  const gl = gl2, q = k.q, g = glassP();
+  gl.viewport(0, 0, glassCv.width, glassCv.height); gl.clear(gl.COLOR_BUFFER_BIT);
+  let u = pass(G2.glass, gl);
+  gl.uniform2f(u.uSize, gw, gh); gl.uniform2f(u.uAt, (W - gw) / 2 * dpr, (H - gh) / 2 * dpr);
   gl.uniform1f(u.uDpr, dpr); gl.uniform1f(u.uKa, k.alpha); gl.uniform1f(u.uG, g);
   gl.uniform3f(u.uKnob, k.x, k.a, k.b);
-  gl.uniform1f(u.uQ, q); gl.uniform1f(u.uUnit, th * .64 / 40);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  u = G2.icon.u; gl.useProgram(G2.icon.pr);
+  gl.uniform2f(u.uSize, gw, gh); gl.uniform1f(u.uX, k.x);
+  gl.uniform1f(u.uDpr, dpr); gl.uniform1f(u.uQ, q); gl.uniform1f(u.uUnit, th * .64 / 40);
   const a = step(.38, .96, q), b = step(.50, 1, q);
   gl.uniform4f(u.uEcl, step(.06, .94, q), a, b, .75 * q);
   gl.uniform2f(u.uSmall, step(.12, .5, a), step(.12, .5, b));
@@ -710,12 +784,12 @@ function drawStars(now) {
 }
 
 /* ───────── Loop: only runs while something is changing ───────── */
-let raf = 0, dirty = true, clock = 0, even = false, busy = false;
+let raf = 0, dirty = true, wet = true, clock = 0, even = false, busy = false;
 function frame(ms) {
   raf = 0;
   const now = ms / 1000, gap = now - clock, dt = clamp(gap, 0, .05);
   clock = now;
-  if (busy) pace(gap); else if (tier && !move && !leanMove) settleRes();
+  if (busy) pace(gap); else if (live && !move && !leanMove) settleRes();
   if (move) {
     const s = sampleMove(now);
     p = clamp(s.x); dirty = true;
@@ -740,11 +814,16 @@ function frame(ms) {
   even = !even;
   if (busy || even) {
     const k = knob(p);
-    if (gl) drawScene(k, now); else drawStars(now);
+    if (gl) {
+      // under a hover the water drifts well under a pixel a frame: every other frame is plenty
+      if (dirty) wet = true;
+      if (move || drops.length || burst.length || !live || even) drawWater(now);
+      if (dirty) drawGlass(k);
+    } else drawStars(now);
     if (dirty) drawIcon(k);
     dirty = false;
   }
-  if (move || leanMove || lean || speed || drops.length || burst.length || (p > 0 && !rm.matches) || tier) wake();
+  if (move || leanMove || lean || speed || drops.length || burst.length || (p > 0 && !rm.matches) || live) wake();
 }
 function wake() { if (!raf) raf = requestAnimationFrame(frame); }
 
@@ -752,7 +831,7 @@ function flip(e) {
   const now = performance.now() / 1000, fresh = !move;
   target = target ? 0 : 1;
   btn.setAttribute('aria-checked', String(!!target));
-  readyRes();
+  goLive();
   startMove(target, now);
   if (lean || leanMove) leanTo(0, now, .7);
   if (rm.matches) dye.dir = 0;
@@ -770,7 +849,7 @@ btn.addEventListener('click', flip);
 btn.addEventListener('pointerenter', e => {
   if (e.pointerType === 'touch' || rm.matches) return;
   inside = true;
-  if (!move) { readyRes(); leanTo(1, performance.now() / 1000, .7); }
+  if (!move) { goLive(); leanTo(1, performance.now() / 1000, .7); }
   wake();
 });
 btn.addEventListener('pointerleave', e => {
@@ -782,5 +861,7 @@ addEventListener('resize', () => { layout(); wake(); });
 rm.addEventListener('change', () => { dirty = true; wake(); });
 
 if (!initGL()) { gl = null; ctx = starsCv.getContext('2d'); root.classList.add('no-gl'); }
-layout(); wake();
+layout();
+if (gl) { setRes(true, 0); drawWater(0); drawGlass(knob(p)); setRes(false, 0); }   // warm up, so the first click starts at once
+wake();
 })();

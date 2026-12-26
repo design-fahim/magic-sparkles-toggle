@@ -32,7 +32,9 @@ Then visit http://localhost:8000.
 
 ## How it stays light
 
-The water is computed in a small buffer and scaled up, the glass is drawn only in the toggle's own rectangle, and the stars go out in a single draw call. Resolution is capped at 1.5x and steps down while moving if the machine is busy. With magic off and nothing moving, the loop stops.
+- **At rest** the page is drawn once at full quality. With magic off and nothing moving, the loop stops. With magic on, only the twinkling stars are redrawn, over a stored picture of the water.
+- **In motion** the water is painted in a small buffer and scaled up. The glass has its own small canvas, so it stays sharp.
+- **Under load** resolution steps down through `TIERS` while things move, and full quality returns when they settle.
 
 Without WebGL it falls back to a simpler CSS and SVG version.
 
@@ -44,7 +46,7 @@ All in `main.js`:
 | --- | --- |
 | Slide length | `DURATION` |
 | Toggle size | `layout()` |
-| Resolution steps | `TIERS` |
+| Resolution while moving | `TIERS` |
 | Water colours | `tone()` in the shader |
 | Star colours | `TINTS` |
 
