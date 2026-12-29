@@ -119,30 +119,27 @@ function knob(p) {
   return { x: (left + right) / 2, a: (right - left) / 2, b, alpha, q };
 }
 
-/* ───────── Drops ─────────
-   A click lets a drop fall at that exact point, with a smaller rebound a moment later.
-   Each has its own seed, so no two ripples ever break the same way. */
-const MAX_DROPS = 6;
-let drops = [];
-let flow = 0, speed = 0;                 // slow drift of the resting water
-let dye = { x: 0, y: 0, far: 1, dir: 0 };  // where the colour is spreading from
+/* ───────── The wave ─────────
+   There is only one: the rings that drift outward from the toggle under a hover. A click adds
+   nothing to the water. It sends that same wave on faster, until the ring that was leaving the
+   button has reached the far corner; then it eases back to the hover's slow drift. */
+let flow = 0, speed = 0;                 // how far the wave has travelled, in rings, and how fast
+let surge = null;                        // { t0, peak }: the click's push
+const SURGE = 2.3;                       // seconds
+let dye = { far: 1, dir: 0 };            // the colour change rides outward on the same rings
 
-function farthest(x, y) { return Math.hypot(W / 2 + Math.abs(x), H / 2 + Math.abs(y)); }
-function fall(x, y, now, fresh) {
-  const lam = clamp(Math.sqrt(W * H) * .074, 40, 112);
-  drops.push({ x, y, t0: now, lam, amp: 1, seed: rnd(0, 60), far: farthest(x, y) },
-             { x, y, t0: now + .30, lam: lam * rnd(.62, .74), amp: .34, seed: rnd(0, 60), far: farthest(x, y) });
-  drops = drops.slice(-MAX_DROPS);
-  // mid-switch the colour keeps its own origin and simply turns back: no cut
-  if (fresh) dye = { x, y, far: farthest(x, y), dir: target ? 1 : -1 };
+const surgeShape = s => step(0, .16, s) * (1 - step(.34, 1, s));   // mean height .59
+/* Distance from the toggle's edge to the corner, measured the way the rings are (see spread) */
+function reach() {
+  const c = Math.max(Math.hypot(W / 2 - (tw - th) / 2, H / 2) - th / 2, 0) / th;
+  const o = Math.max(Math.hypot(W / 2 * .6, H / 2) / th - .62, 0);
+  return lerp(c, o, .78 * step(0, 1.1, c));
 }
-function dropState(d, now) {
-  const age = now - d.t0;
-  if (age <= 0) return { R: 0, amp: 0 };
-  return {
-    R: d.far * 1.12 * Math.pow(age / DURATION, .82),
-    amp: d.amp * step(0, .12, age) * (1 - step(DURATION * .75, DURATION * 1.75, age)) * (.86 + .55 * Math.exp(-age * 2.2))
-  };
+function hurry(now, fresh) {
+  const x = reach(), rings = 4.7 * x / (1 + .2 * x);
+  surge = { t0: now, peak: Math.min(rings, 5.6) / (SURGE * .59) };
+  // mid-switch the colour simply turns back: no cut
+  if (fresh) dye = { far: x + .12, dir: target ? 1 : -1 };
 }
 /* The glass turns as one piece, just ahead of the water around it */
 function glassP() {
@@ -196,44 +193,17 @@ vec3 shade(vec2 l, float g, vec2 c, float dt){
 `;
 const FIELD = COMMON + `
 uniform vec2 uRes; uniform float uP;
-uniform vec4 uDye;             // origin, reach, direction of the colour change
-uniform float uFlow, uStir, uCount;
-uniform vec4 uDrop[6];         // origin, front radius, strength
-uniform vec2 uSeed[6];         // seed, wavelength
-float gE;                      // how strongly a drop's wave is passing here
+uniform vec2 uDye;             // reach, direction of the colour change
+uniform float uFlow;
 /* Resting water: uneven rings around the toggle, drifting only while something stirs them. */
-float spread(vec2 pos, float th, float sc){                 // distance travelled by a ripple
+float spread(vec2 pos, float th, float sc){                 // distance travelled by a ring
   float x=max(sdCapsule(pos,uTrack),0.)/th;
   float o=max(length(pos*vec2(.60,1.))/th-.62,0.);         // the outline relaxes to an ellipse
   x=mix(x,o,.78*smoothstep(0.,1.1,x));
   vec2 q=pos/sc;
   return x+(.085*sin(q.x*1.9+q.y*1.2+.8+uFlow*.9)+.060*sin(q.y*3.1-q.x*2.3+2.-uFlow*.7)+.022*sin(q.x*6.1+q.y*4.3))*smoothstep(0.,.7,x);
 }
-/* Rings from the fallen drops. at = where on the surface we really are (never the lens-bent point),
-   so the source stays exactly under the pointer. Returns slope, and crest light in z. */
-vec3 ripples(vec2 at){
-  vec3 o=vec3(0.); gE=0.;
-  for(int i=0;i<6;i++){
-    if(float(i)>=uCount) break;
-    vec4 D=uDrop[i]; float sd=uSeed[i].x, lam=uSeed[i].y;
-    {
-      vec2 v=at-D.xy; float r=length(v); vec2 q=v/(lam*2.6+r*.42);                 // bends widen as the ring grows
-      float wob=.52*sin(q.x*1.30+q.y*.90+sd)+.36*sin(q.y*1.90-q.x*1.40+sd*2.3)+.12*sin(q.x*3.10+q.y*2.50+sd*.7);
-      float b=(D.z-r-(lam*.55+r*.10)*wob*smoothstep(0.,lam*3.,r))/lam;        // wavelengths behind the front
-      if(b>-.6){
-        float ph=6.2832*(b+.30*sin(b*1.13+sd*3.+wob*.8)+.16*sin(b*2.3+sd));     // spacing never repeats
-        float una=.58+.42*sin(q.x*1.10-q.y*1.70+b*.55+sd*4.);
-        float body=smoothstep(-.6,.5,b)*exp(-max(b,0.)*.16)*D.w;
-        gE=max(gE,body);
-        float env=smoothstep(-.35,.75,b)*exp(-max(b,0.)*.27)*una*D.w;
-        o.xy-=v/max(r,1.)*cos(ph)*exp(sin(ph)-1.)*env*smoothstep(0.,lam*.18,r);
-        o.z+=exp(sin(ph)*1.7-1.7)*env;
-      }
-    }
-  }
-  return o;
-}
-vec2 water(vec2 pos, vec3 rip){
+vec2 water(vec2 pos, float x){
   float th=uTrack.y*2., sc=sqrt(uView.x*uView.y)*.5;
   vec2 q=pos/sc;
   // long, slow swell: several headings so nothing lines up
@@ -242,19 +212,17 @@ vec2 water(vec2 pos, vec3 rip){
   a=dot(q,vec2(-2.30, 1.35))+2.1+uFlow*.8; s+=vec2(-2.30, 1.35)*.026*cos(a+.7*sin(q.y*1.6));
   a=dot(q,vec2( 3.10, 2.60))+4.4-uFlow*1.4; s+=vec2( 3.10, 2.60)*.012*cos(a+.9*sin(q.x*1.3));
   // capsule ripples
-  float x=spread(pos,th,sc), h=th*.012;
+  float h=th*.012;
   vec2 n=vec2(spread(pos+vec2(h,0.),th,sc)-x,spread(pos+vec2(0.,h),th,sc)-x)/.012;
   float ph=6.2832*(4.7*x/(1.+.20*x)-uFlow)+.9;
   // each ring is uneven along its length, as real ones are
   float una=.62+.38*sin(q.x*2.7-q.y*1.9+x*1.7+.6-uFlow*.8);
-  float amp=smoothstep(.03,.42,x)*exp(-x*.50)*una*(1.-.4*uStir)*(1.-.88*min(gE*1.3,1.));   // the new wave overrides the old ones
+  float amp=smoothstep(.03,.42,x)*exp(-x*.50)*una;
   float ring=cos(ph)*exp(sin(ph)-1.);
   s+=n*ring*amp*.66;
   // a finer train riding on the first
   float ph2=6.2832*(12.5*x/(1.+.42*x)-uFlow*1.6)+q.x*1.4;
   s+=n*cos(ph2)*amp*.075*(.5+.5*sin(q.x*1.7+q.y*2.6+1.2));
-
-  s+=rip.xy*.78;
 
   const vec2 L=vec2(-.42,.907);
   float k=dot(s,L), side=dot(s,vec2(L.y,-L.x));
@@ -267,9 +235,9 @@ vec2 water(vec2 pos, vec3 rip){
   float pool=exp(sin(ph-1.1)*1.6-1.6)*amp;
 
   vec2 v=pos/uView;                                    // -.5 .. .5
-  float lo=.55+v.y*.30-v.x*.10+k*.80+(g1*.62-g2*.62)+glint*.45+pool*.08+rip.z*.24;
+  float lo=.55+v.y*.30-v.x*.10+k*.80+(g1*.62-g2*.62)+glint*.45+pool*.08;
   float fall=exp(-x*.70);                                  // at night the toggle is the lamp
-  float ln=.13+v.y*.10+fall*.27+k*(.22+.35*fall)+(g1*.98+g2*.30)*(.17+.80*fall)+glint*(.10+.75*fall)+pool*.20*fall+rip.z*(.30+.12*fall);
+  float ln=.13+v.y*.10+fall*.27+k*(.22+.35*fall)+(g1*.98+g2*.30)*(.17+.80*fall)+glint*(.10+.75*fall)+pool*.20*fall;
   return vec2(lo,ln);
 }
 
@@ -277,16 +245,12 @@ void main(){
   vec2 c=(gl_FragCoord.xy/uRes-.5)*uView;                  // css px, origin centre, y up
   float dt=sdCapsule(c,uTrack), th=uTrack.y*2.;
   if(dt<-6.){ gl_FragColor=vec4(0.); return; }             // hidden under the toggle
-  float g=uP;
-  if(uDye.w!=0.){                                          // colour rides outward with the ripple
-    vec2 v=c-uDye.xy, q=v/uDye.z; float rr=length(q);
-    rr+=.075*rr*(sin(q.x*7.1+q.y*4.3+uDye.x*.05)+sin(q.y*9.7-q.x*5.9+uDye.y*.07));
-    float d=uDye.w>0.?uP:1.-uP, t=clamp((d*1.85-clamp(rr,0.,1.))/.85,0.,1.);
-    t=t*t*(3.-2.*t); g=uDye.w>0.?t:1.-t;
+  float x=spread(c,th,sqrt(uView.x*uView.y)*.5), g=uP;
+  if(uDye.y!=0.){                                          // colour rides outward with the wave
+    float d=uDye.y>0.?uP:1.-uP, t=clamp((d*1.85-clamp(x/uDye.x,0.,1.))/.85,0.,1.);
+    t=t*t*(3.-2.*t); g=uDye.y>0.?t:1.-t;
   }
-  // the wave comes out from under the toggle's edge
-  vec3 rip=ripples(c)*smoothstep(-2.,th*.07,dt);
-  vec2 l=clamp(water(c,rip),0.,1.6);
+  vec2 l=clamp(water(c,x),0.,1.6);
 #ifdef PAINT
   gl_FragColor=vec4(shade(l,g,c,dt),g);
 #else
@@ -525,7 +489,6 @@ for (const [cv, again] of [[water, () => { fresh = true; initWater(); }], [glass
   cv.addEventListener('webglcontextrestored', () => { again(); layout(); wake(); });
 }
 
-const dropData = new Float32Array(MAX_DROPS * 4), seedData = new Float32Array(MAX_DROPS * 2).fill(1);
 function pass(g, on = gl) {
   const gl = on;
   gl.useProgram(g.pr);
@@ -538,16 +501,7 @@ function drawField(g) {
   gl.clear(gl.COLOR_BUFFER_BIT);           // spares the GPU reloading last frame
   const u = pass(g);
   gl.uniform2f(u.uRes, fw, fh); gl.uniform1f(u.uP, p);
-  gl.uniform4f(u.uDye, dye.x, dye.y, dye.far, dye.dir);
-  let stir = 0, i = 0;
-  for (const d of drops) {                 // only rings that can be seen cost anything
-    const s = dropState(d, clock);
-    if (s.amp < .008) continue;
-    dropData.set([d.x, d.y, s.R, s.amp], i * 4); seedData.set([d.seed, d.lam], i++ * 2);
-    stir = Math.max(stir, s.amp);
-  }
-  gl.uniform1f(u.uStir, Math.min(stir, 1)); gl.uniform1f(u.uCount, i);
-  gl.uniform4fv(u.uDrop, dropData); gl.uniform2fv(u.uSeed, seedData);
+  gl.uniform2f(u.uDye, dye.far, dye.dir);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 function copy(unit, grain) {
@@ -800,14 +754,15 @@ function frame(ms) {
     lean = clamp(s.x); dirty = true;
     if (s.done) { lean = leanMove.to; leanMove = null; }
   }
-  // hovering lets the water drift; a drop pushes it harder, then it calms
-  drops = drops.filter(d => now - d.t0 < DURATION * 1.75);
-  const push = drops.reduce((m, d) => Math.max(m, dropState(d, now).amp), 0);
-  speed += (lean * .17 + push * .42 - speed) * (1 - Math.exp(-dt * 3.2));
-  if (speed < .002 && !lean && !push) speed = 0;
+  // hovering lets the wave drift; a click hurries the same wave along, then hands it back to the hover
+  if (surge && now - surge.t0 >= SURGE) surge = null;
+  const push = surge ? surge.peak * surgeShape((now - surge.t0) / SURGE) : 0;
+  const drift = (surge && inside ? 1 : lean) * .17;
+  speed += (Math.max(drift, push) - speed) * (1 - Math.exp(-dt * (surge ? 9 : 3.2)));
+  if (speed < .002 && !lean && !surge) speed = 0;
   if (speed) { flow += speed * dt; dirty = true; }
   if (lean) { breath += dt; dirty = true; } else breath = 0;
-  if (drops.length) dirty = true;
+  if (surge) dirty = true;
 
   // at rest only the ambient stars twinkle: half the frames are plenty
   busy = dirty || burst.length > 0;
@@ -817,17 +772,17 @@ function frame(ms) {
     if (gl) {
       // under a hover the water drifts well under a pixel a frame: every other frame is plenty
       if (dirty) wet = true;
-      if (move || drops.length || burst.length || !live || even) drawWater(now);
+      if (move || surge || speed > .25 || burst.length || !live || even) drawWater(now);
       if (dirty) drawGlass(k);
     } else drawStars(now);
     if (dirty) drawIcon(k);
     dirty = false;
   }
-  if (move || leanMove || lean || speed || drops.length || burst.length || (p > 0 && !rm.matches) || live) wake();
+  if (move || leanMove || lean || speed || surge || burst.length || (p > 0 && !rm.matches) || live) wake();
 }
 function wake() { if (!raf) raf = requestAnimationFrame(frame); }
 
-function flip(e) {
+function flip() {
   const now = performance.now() / 1000, fresh = !move;
   target = target ? 0 : 1;
   btn.setAttribute('aria-checked', String(!!target));
@@ -835,12 +790,7 @@ function flip(e) {
   startMove(target, now);
   if (lean || leanMove) leanTo(0, now, .7);
   if (rm.matches) dye.dir = 0;
-  else {
-    // keyboard presses have no pointer: the drop falls on the knob itself
-    const byPointer = e && e.detail > 0;
-    fall(byPointer ? e.clientX - W / 2 : knob(p).x, byPointer ? H / 2 - e.clientY : 0, now, fresh);
-    if (target) makeBurst();
-  }
+  else { hurry(now, fresh); if (target) makeBurst(); }
   wake();
 }
 
